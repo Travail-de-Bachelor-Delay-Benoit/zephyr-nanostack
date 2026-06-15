@@ -13,6 +13,10 @@ if(CONFIG_NANOSTACK)
 
   zephyr_library_sources(
     ${PORT_DIR}/source/zephyr_port.c
+    ${PORT_DIR}/source/bridge_l2.c
+    ${PORT_DIR}/source/event_loop.c
+    ${PORT_DIR}/source/bridge_l2_radio.c
+
   )
 
   target_compile_options(zephyr_library_nanostack PRIVATE
@@ -34,10 +38,12 @@ if(CONFIG_NANOSTACK)
     src/nanostack-libservice/mbed-client-libservice
     src/sal-stack-nanostack-eventloop/nanostack-event-loop
     src/sal-stack-nanostack/nanostack
+    src/mbed-trace/include
     src/mbed-trace/include/mbed-trace
     src/nanostack-libservice
     src/coap-service/coap-service
     src/sal-stack-nanostack-eventloop/nanostack-event-loop
+    zephyr_port/include
   )
 
   add_subdirectory(src/sal-stack-nanostack)
@@ -49,7 +55,7 @@ if(CONFIG_NANOSTACK)
 
   zephyr_library_sources(
     $<TARGET_PROPERTY:mbed-coap,INTERFACE_SOURCES>
-    $<TARGET_PROPERTY:mbed-nanostack-sal_stack,INTERFACE_SOURCES> # On veut les SOURCES ici
+    $<TARGET_PROPERTY:mbed-nanostack-sal_stack,INTERFACE_SOURCES>
     $<TARGET_PROPERTY:mbed-core,INTERFACE_SOURCES>
     $<TARGET_PROPERTY:mbed-nanostack-libservice,INTERFACE_SOURCES>
     $<TARGET_PROPERTY:mbed-nanostack-coap_service,INTERFACE_SOURCES>
@@ -71,6 +77,7 @@ if(CONFIG_NANOSTACK)
   zephyr_library_compile_definitions(
     MBED_CONF_NANOSTACK_LIBSERVICE_PRESENT=1
     MBED_CONF_MBED_TRACE_FEA_IPV6=1
+    MBED_CONF_MBED_TRACE_ENABLE=1
     )
 
 endif()
