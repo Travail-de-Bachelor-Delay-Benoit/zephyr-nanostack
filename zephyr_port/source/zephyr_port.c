@@ -4,6 +4,11 @@
 #include <sys/types.h>
 #include "zephyr_port.h"
 
+K_MUTEX_DEFINE(nanostack_mutex);
+#include <zephyr/random/random.h>
+#include <mbedtls/aes.h>
+
+
 static unsigned int irq_key;
 static volatile int nesting_level = 0;
 
@@ -73,12 +78,69 @@ void eventOS_scheduler_signal(void)
 
 // --- 4. Stubs obligatoires pour le linker ---
 void randLIB_add_seed(uint64_t seed) { (void)seed; }
-uint16_t randLIB_get_16bit(void) { return 0x1234; }
+uint16_t randLIB_get_16bit(void) { return sys_rand16_get(); }
 void randLIB_seed_random(void) {}
 
-void *arm_aes_start(const uint8_t *k) { return (void *)1; }
-void arm_aes_encrypt(void *ctx, const uint8_t *s, uint8_t *d) {}
-void arm_aes_finish(void *ctx) {}
+#ifndef ARM_AES_MBEDTLS_CONTEXT_MIN
+#define ARM_AES_MBEDTLS_CONTEXT_MIN 2
+#endif
+
+struct arm_aes_context {
+    mbedtls_aes_context ctx;
+    bool reserved;
+};
+
+static struct arm_aes_context context_list[ARM_AES_MBEDTLS_CONTEXT_MIN];
+
+static struct arm_aes_context *mbed_tls_context_get(void)
+{
+    platform_enter_critical();
+    for (int i = 0; i < ARM_AES_MBEDTLS_CONTEXT_MIN; i++) {
+        if (!context_list[i].reserved) {
+            context_list[i].reserved = true;
+            platform_exit_critical();
+            return &context_list[i];
+        }
+    }
+    platform_exit_critical();
+    return NULL;
+}
+
+void *arm_aes_start(const uint8_t *key)
+{
+    struct arm_aes_context *context = mbed_tls_context_get();
+    if (context) {
+        mbedtls_aes_init(&context->ctx);
+        if (0 != mbedtls_aes_setkey_enc(&context->ctx, key, 128)) {
+            mbedtls_aes_free(&context->ctx);
+            platform_enter_critical();
+            context->reserved = false;
+            platform_exit_critical();
+            return NULL;
+        }
+    }
+    return (void *)context;
+}
+
+void arm_aes_encrypt(void *aes_context, const uint8_t *src, uint8_t *dst)
+{
+    struct arm_aes_context *context = (struct arm_aes_context *)aes_context;
+    if (context) {
+        mbedtls_aes_crypt_ecb(&context->ctx, MBEDTLS_AES_ENCRYPT, src, dst);
+    }
+}
+
+void arm_aes_finish(void *aes_context)
+{
+    struct arm_aes_context *context = (struct arm_aes_context *)aes_context;
+    if (context) {
+        mbedtls_aes_free(&context->ctx);
+        platform_enter_critical();
+        context->reserved = false;
+        platform_exit_critical();
+    }
+}
+
 
 // Stubs POSIX pour satisfaire le linker sans inclure de grosses libs POSIX
 int open(const char *name, int flags, ...) { return -1; }
