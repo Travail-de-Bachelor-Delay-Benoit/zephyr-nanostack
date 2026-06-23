@@ -8,18 +8,6 @@ menuconfig NANOSTACK
 
 if NANOSTACK
 
-config NANOSTACK_BRIDGE_RADIO
-    bool "Utiliser le pont radio (AF_PACKET)"
-    default n
-    help
-      Utilise le pont radio L2 (bridge_l2_radio.c) au lieu du pont ethernet (bridge_l2.c).
-
-config NANOSTACK_BRIDGE_RADIO_DIRECT
-    bool "Utiliser le pont radio direct"
-    default n
-    help
-      Utilise le pont radio L2 (bridge_l2_radio_direct.c) au lieu du pont ethernet (bridge_l2.c).
-
 config NANOSTACK_OPTION_AVANCEE
     bool "Activer l'option avancée"
     default n

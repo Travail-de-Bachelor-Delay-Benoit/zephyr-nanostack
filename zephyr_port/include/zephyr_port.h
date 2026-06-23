@@ -2,19 +2,6 @@
 #define _ZEPHYR_PORT_H_
 
 #include <stdint.h>
-#include <zephyr/kernel.h>
-
-extern struct k_mutex nanostack_mutex;
-
-static inline void nanostack_lock(void)
-{
-    k_mutex_lock(&nanostack_mutex, K_FOREVER);
-}
-
-static inline void nanostack_unlock(void)
-{
-    k_mutex_unlock(&nanostack_mutex);
-}
 
 void eventOS_scheduler_signal(void);
 

@@ -11,25 +11,13 @@ if(CONFIG_NANOSTACK)
     ${PORT_DIR}/include
     )
 
-  if(CONFIG_NANOSTACK_BRIDGE_RADIO)
-    zephyr_library_sources(
-      ${PORT_DIR}/source/zephyr_port.c
-      ${PORT_DIR}/source/event_loop.c
-      ${PORT_DIR}/source/bridge_l2_radio.c
-    )
-  elseif(CONFIG_NANOSTACK_BRIDGE_RADIO_DIRECT)
-    zephyr_library_sources(
-      ${PORT_DIR}/source/zephyr_port.c
-      ${PORT_DIR}/source/event_loop.c
-      ${PORT_DIR}/source/bridge_l2_radio_direct.c
-    )
-  else()
-    zephyr_library_sources(
-      ${PORT_DIR}/source/zephyr_port.c
-      ${PORT_DIR}/source/event_loop.c
-      ${PORT_DIR}/source/bridge_l2.c
-    )
-  endif()
+  zephyr_library_sources(
+    ${PORT_DIR}/source/zephyr_port.c
+    ${PORT_DIR}/source/bridge_l2.c
+    ${PORT_DIR}/source/event_loop.c
+    ${PORT_DIR}/source/bridge_l2_radio.c
+
+  )
 
   target_compile_options(zephyr_library_nanostack PRIVATE
     -include ${PORT_DIR}/include/glue.h

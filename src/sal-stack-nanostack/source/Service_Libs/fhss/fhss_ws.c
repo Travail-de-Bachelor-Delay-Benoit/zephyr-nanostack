@@ -674,9 +674,6 @@ static int fhss_ws_tx_handle_callback(const fhss_api_t *api, bool is_broadcast_a
     if (!fhss_structure) {
         return -1;
     }
-    if (fhss_structure->ws->fhss_configuration.ws_uc_channel_function == WS_FIXED_CHANNEL) {
-        return 0;
-    }
     // Allow broadcast destination on broadcast channel
     if (is_broadcast_addr && (fhss_structure->ws->is_on_bc_channel == true)) {
         return 0;
@@ -837,9 +834,6 @@ static bool fhss_ws_check_tx_conditions_callback(const fhss_api_t *api, bool is_
     (void) frame_type;
     fhss_structure_t *fhss_structure = fhss_get_object_with_api(api);
     if (!fhss_structure) {
-        return true;
-    }
-    if (fhss_structure->ws->fhss_configuration.ws_uc_channel_function == WS_FIXED_CHANNEL) {
         return true;
     }
     // Do not allow broadcast destination on unicast channel
