@@ -5,4 +5,7 @@
 int8_t
 setup_nanostack_bridge_radio(void);
 
+void *
+bridge_l2_radio_fhss_timer_get(void);
+
 #endif
