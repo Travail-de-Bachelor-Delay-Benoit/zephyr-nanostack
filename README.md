@@ -1,83 +1,86 @@
 # zephyr-nanostack
 
-Portage de la **Nanostack** (la pile réseau Wi-SUN / 6LoWPAN d'Arm, historiquement liée à Mbed OS) sous **Zephyr RTOS**, sous forme de module Zephyr externe.
+Port of the **Nanostack** (Arm's Wi-SUN / 6LoWPAN network stack, formerly part of Mbed OS) to **Zephyr RTOS**, as an external Zephyr module.
 
-Ce dépôt fait partie du Travail de Bachelor *« Portage de la pile de communication Nanostack (Wi-SUN) sur Zephyr RTOS »* (HEIG-VD, 2025-26, Benoît Delay).
+This repository is part of the bachelor thesis *"Porting the Nanostack (Wi-SUN) communication stack to Zephyr RTOS"* (HEIG-VD, 2025-26, Benoît Delay).
 
-## État
+**Getting started**: [zephyr-nanostack-sample](https://github.com/Karilla/zephyr-nanostack-sample) is a ready-to-clone Wi-SUN application (border router + node) built on this module.
 
-| Pont | Matériel | Résultat |
+## Status
+
+| Bridge | Hardware | Result |
 |---|---|---|
-| Ethernet | STM32F769I-DISCO | ✅ SLAAC, ping6 < 1 ms, serveur TCP |
-| Radio Wi-SUN | 2 × LP-CC1352P7-4 (routeur de bordure + nœud) | ✅ Join Wi-SUN complet (EAP-TLS, 4-way handshake, RPL, enregistrement d'adresse), UDP dans les deux sens : 32 messages sur 32, aller-retour moyen de 41 ms. Validé le 06.12.2026, avec les modifications de Zephyr décrites [plus bas](#modifications-nécessaires-dans-zephyr). |
+| Ethernet | STM32F769I-DISCO | ✅ SLAAC, ping6 < 1 ms, TCP server |
+| Wi-SUN radio | 2 × LP-CC1352P7-4 (border router + node) | ✅ Full Wi-SUN join (EAP-TLS, 4-way handshake, RPL, address registration), UDP both ways: 32/32 datagrams, 41 ms average round trip. Validated on 2026-12-06, with the Zephyr changes listed [below](#required-zephyr-changes). |
 
-Testé avec Zephyr `ccfd5efa09f` (28.03.2026) et le Zephyr SDK 1.0.0.
+Tested with Zephyr `ccfd5efa09f` (2026-03-28) and Zephyr SDK 1.0.0.
 
-## Fonctionnalités
+## Features
 
-- **Couche d'adaptation système** (`zephyr_port/source/zephyr_port.c`) : sections critiques, timer de la pile (slots de 50 µs), nombres aléatoires et contextes AES, réimplémentés avec les primitives Zephyr.
-- **Boucle d'événements** (`event_loop.c`) : la Nanostack tourne dans un thread Zephyr dédié (priorité 0, pile de 8 Ko), qui dort tant qu'aucun événement n'arrive. Un mutex (`nanostack_lock()`) sérialise tous les appels à la pile.
-- **Ponts L2** entre la Nanostack et les pilotes Zephyr, au choix via Kconfig :
+- **OS abstraction layer** (`zephyr_port/source/zephyr_port.c`): critical sections, stack timer (50 µs slots), random numbers and AES contexts, implemented with Zephyr primitives.
+- **Event loop** (`event_loop.c`): the Nanostack runs in a dedicated Zephyr thread (priority 0, 8 KiB stack) that sleeps until an event arrives. A mutex (`nanostack_lock()`) serializes every call into the stack.
+- **L2 bridges** between the Nanostack and the Zephyr drivers, selected with Kconfig:
 
-| Pont | Fichier | Option Kconfig | État |
+| Bridge | File | Kconfig option | Status |
 |---|---|---|---|
-| Ethernet (`AF_PACKET`) | `bridge_l2.c` | `CONFIG_NANOSTACK_BRIDGE_ETHERNET` *(par défaut)* | Fonctionnel |
-| Radio IEEE 802.15.4 | `bridge_l2_radio.c` | `CONFIG_NANOSTACK_BRIDGE_RADIO` | Fonctionnel (Wi-SUN) |
+| Ethernet (`AF_PACKET`) | `bridge_l2.c` | `CONFIG_NANOSTACK_BRIDGE_ETHERNET` *(default)* | Working |
+| IEEE 802.15.4 radio | `bridge_l2_radio.c` | `CONFIG_NANOSTACK_BRIDGE_RADIO` | Working (Wi-SUN) |
 
-  Avec le pont radio, `CONFIG_NANOSTACK_BRIDGE_RADIO_WISUN` (activée par défaut) déclare une PHY sub-GHz SUN FSK et fournit le timer FHSS dont Wi-SUN a besoin. Désactivée, le pont déclare une PHY 2,4 GHz pour du 6LoWPAN simple (non testé).
-- **mbedTLS 3.6 privé** : la Nanostack n'est pas compatible avec mbedTLS 4.x, fourni par Zephyr. Le module compile donc sa propre instance de mbedTLS 3.6 (TLS 1.2, ECDHE-ECDSA-AES-128-CCM-8, X.509, NIST key wrap) pour l'authentification EAP-TLS de Wi-SUN. La configuration se trouve dans `zephyr_port/mbedtls/`.
+  With the radio bridge, `CONFIG_NANOSTACK_BRIDGE_RADIO_WISUN` (enabled by default) declares a sub-GHz SUN FSK PHY and provides the FHSS timer that Wi-SUN needs. When disabled, the bridge declares a 2.4 GHz PHY for plain 6LoWPAN (untested).
+- **Private mbedTLS 3.6**: the Nanostack is not compatible with the mbedTLS 4.x shipped with Zephyr, so the module builds its own mbedTLS 3.6 instance (TLS 1.2, ECDHE-ECDSA-AES-128-CCM-8, X.509, NIST key wrap) for the Wi-SUN EAP-TLS authentication. Its configuration is in `zephyr_port/mbedtls/`.
+- **Zephyr logging**: the Nanostack traces and the port messages go through the Zephyr logging subsystem.
 
-## Arborescence
+## Layout
 
 ```
 zephyr-nanostack/
-├── CMakeLists.txt        # Build du module (sources Nanostack + port + mbedTLS 3.6)
-├── Kconfig               # CONFIG_NANOSTACK, choix du pont
-├── .clang-format         # Style de code (celui de Zephyr)
-├── zephyr/module.yml     # Déclaration du module Zephyr
-├── src/                  # Sources de la Nanostack issues de mbed-os (code tiers)
+├── CMakeLists.txt        # Module build (Nanostack sources + port + mbedTLS 3.6)
+├── Kconfig               # CONFIG_NANOSTACK, bridge selection, log level
+├── .clang-format         # Coding style (Zephyr's)
+├── zephyr/module.yml     # Zephyr module declaration
+├── src/                  # Nanostack sources from mbed-os (third-party code)
 │   ├── sal-stack-nanostack/
 │   ├── sal-stack-nanostack-eventloop/
 │   ├── nanostack-libservice/
 │   └── mbed-trace/  mbed-coap/  coap-service/
 └── zephyr_port/
-    ├── include/          # API publique du port (bridge_*.h, event_loop.h, certificats de test)
-    ├── source/           # Port Zephyr : ponts L2, boucle d'événements, couche système, traces
-    └── mbedtls/          # Configuration et source d'entropie de l'instance mbedTLS 3.6
+    ├── include/          # Public API of the port (bridge_*.h, event_loop.h, test certificates)
+    ├── source/           # Zephyr port: L2 bridges, event loop, OS layer, traces
+    └── mbedtls/          # Configuration and entropy source of the mbedTLS 3.6 instance
 ```
 
-## Prérequis
+## Requirements
 
-- Un workspace Zephyr, avec le Zephyr SDK.
-- Le projet west `mbedtls-3.6` (`modules/crypto/mbedtls-3.6`), présent dans le manifeste de Zephyr testé.
-- Pour la radio Wi-SUN sur TI CC13xx : les [modifications de Zephyr](#modifications-nécessaires-dans-zephyr) ci-dessous.
+- A Zephyr workspace and the Zephyr SDK.
+- The `mbedtls-3.6` west project (`modules/crypto/mbedtls-3.6`), which is part of the tested Zephyr manifest.
+- For the Wi-SUN radio on TI CC13xx: the [Zephyr changes](#required-zephyr-changes) below.
 
-## Intégration dans une application
+## Using the module in an application
 
-**Option 1 : via west**, en ajoutant le projet au manifeste :
+**Option 1: with west**, by adding the project to your manifest:
 
 ```yaml
 manifest:
   projects:
     - name: zephyr-nanostack
-      url: https://github.com/Travail-de-Bachelor-Delay-Benoit/zephyr-nanostack.git
+      url: https://github.com/Karilla/zephyr-nanostack.git
       revision: main
+      path: modules/lib/zephyr-nanostack
 ```
 
-**Option 2 : module externe**, dans le `CMakeLists.txt` de l'application :
+**Option 2: as an extra module**, without changing the manifest:
+
+```sh
+west build ... -- -DEXTRA_ZEPHYR_MODULES=/path/to/zephyr-nanostack
+```
+
+In both cases, link the library to the application in its `CMakeLists.txt`:
 
 ```cmake
-list(APPEND ZEPHYR_EXTRA_MODULES /chemin/vers/zephyr-nanostack)
-find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+target_link_libraries(app PRIVATE zephyr_library_nanostack)
 ```
 
-Dans les deux cas, lier la bibliothèque à l'application :
-
-```cmake
-target_link_libraries(app PUBLIC zephyr_library_nanostack)
-```
-
-### Configuration avec le pont Ethernet
+### Configuration with the Ethernet bridge
 
 ```ini
 CONFIG_NETWORKING=y
@@ -87,16 +90,16 @@ CONFIG_NET_L2_ETHERNET=y
 CONFIG_NET_SOCKETS=y
 CONFIG_NET_SOCKETS_PACKET=y
 CONFIG_NET_PROMISCUOUS_MODE=y
-# La pile IP est celle de la Nanostack, pas celle de Zephyr
+# The IP stack is the Nanostack one, not Zephyr's
 CONFIG_NET_IPV6=n
 CONFIG_NET_IPV4=n
 ```
 
-Sur une carte sans TRNG activé dans le devicetree, ajouter `CONFIG_TEST_RANDOM_GENERATOR=y`. **Ce générateur n'est pas sûr** : il ne doit servir qu'aux tests.
+On a board without a TRNG enabled in its devicetree, add `CONFIG_TEST_RANDOM_GENERATOR=y`. **This generator is not secure**: use it for testing only.
 
-### Configuration avec le pont radio (Wi-SUN)
+### Configuration with the radio bridge (Wi-SUN)
 
-Configuration validée sur LP-CC1352P7-4 :
+Configuration validated on LP-CC1352P7-4:
 
 ```ini
 CONFIG_NETWORKING=y
@@ -113,28 +116,28 @@ CONFIG_NET_PROMISCUOUS_MODE=y
 CONFIG_NET_IPV6=n
 CONFIG_NET_IPV4=n
 
-# Puissance d'émission (dBm)
+# Output power (dBm)
 CONFIG_NET_L2_IEEE802154_RADIO_DFLT_TX_POWER=10
 CONFIG_NET_CONFIG_IEEE802154_RADIO_TX_POWER=10
 
-# Trames Wi-SUN jusqu'à 2047 octets : une trame occupe jusqu'à 16 buffers de 128 octets
+# Wi-SUN frames are up to 2047 bytes: one frame takes up to 16 buffers of 128 bytes
 CONFIG_NET_BUF_RX_COUNT=48
 CONFIG_NET_PKT_RX_COUNT=8
 
-# Indispensable : un printk synchrone (~7 ms par ligne à 115200 bauds) fait
-# manquer la fenêtre d'ACK Wi-SUN (~21 ms)
+# Required: a synchronous printk (~7 ms per line at 115200 baud) misses the
+# Wi-SUN ACK window (~21 ms)
 CONFIG_LOG=y
 CONFIG_LOG_MODE_DEFERRED=y
 CONFIG_LOG_PRINTK=y
 CONFIG_LOG_BUFFER_SIZE=8192
 
-# Indispensable : la Nanostack tire des nombres aléatoires dans ses sections
-# critiques. Avec ce PRNG, seul le premier appel lit le TRNG (bloquant) : le
-# port le fait au démarrage.
+# Required: the Nanostack draws random numbers in its critical sections.
+# With this PRNG only the first call reads the (blocking) TRNG, and the port
+# does it at boot.
 CONFIG_XOSHIRO_RANDOM_GENERATOR=y
 ```
 
-Le pont utilise la radio désignée par le nœud *chosen* `zephyr,ieee802154`. Sur les CC1352, il faut sélectionner la radio sub-GHz dans un overlay :
+The bridge uses the radio selected by the `zephyr,ieee802154` chosen node. On CC1352 SoCs, select the sub-GHz radio in an overlay:
 
 ```dts
 / {
@@ -152,21 +155,21 @@ Le pont utilise la radio désignée par le nœud *chosen* `zephyr,ieee802154`. S
 };
 ```
 
-Ne pas activer `CONFIG_MBEDTLS` de Zephyr : le module fournit son propre mbedTLS.
+Do not enable Zephyr's `CONFIG_MBEDTLS`: the module provides its own mbedTLS.
 
-### Squelette d'application
+### Application skeleton
 
 ```c
-#include "bridge_l2_radio.h"    /* ou bridge_l2.h pour Ethernet */
+#include "bridge_l2_radio.h"    /* or bridge_l2.h for Ethernet */
 #include "event_loop.h"
 #include "nsdynmemLIB.h"
 #include "zephyr_port.h"
 
-uint8_t ns_heap[65536] __aligned(8);
+static uint8_t ns_heap[65536] __aligned(8);
 
 static void app_tasklet_handler(arm_event_s *event)
 {
-	/* Événements de l'application (init, timers, état de l'interface) */
+	/* Application events (init, timers, interface status) */
 }
 
 int main(void)
@@ -175,9 +178,9 @@ int main(void)
 	ns_dyn_mem_init(ns_heap, sizeof(ns_heap), NULL, NULL);
 	eventOS_scheduler_init();
 
-	int8_t if_id = setup_nanostack_bridge_radio(); /* setup_nanostack_bridge() pour Ethernet */
+	int8_t if_id = setup_nanostack_bridge_radio(); /* setup_nanostack_bridge() for Ethernet */
 	if (if_id < 0) {
-		return if_id; /* cause déjà loguée */
+		return if_id; /* cause already logged */
 	}
 	eventOS_event_handler_create(&app_tasklet_handler, 0);
 
@@ -186,47 +189,49 @@ int main(void)
 }
 ```
 
-Pour Wi-SUN, passer `bridge_l2_radio_fhss_timer_get()` à `ws_management_node_init()`. Des exemples complets (Ethernet, routeur de bordure et nœud Wi-SUN) se trouvent dans le dépôt des applications de test.
+For Wi-SUN, pass `bridge_l2_radio_fhss_timer_get()` to `ws_management_node_init()`. Complete applications:
+- [zephyr-nanostack-sample](https://github.com/Karilla/zephyr-nanostack-sample): Wi-SUN border router and node, the recommended starting point;
+- [zephyr-first-step](https://github.com/Travail-de-Bachelor-Delay-Benoit/zephyr-first-step): the thesis test applications, Ethernet included (archived thesis snapshot).
 
-`zephyr_port/include/wisun_certificates.h` contient des **certificats de test publics** (Pelion). Ils ne doivent jamais être utilisés en production.
+`zephyr_port/include/wisun_certificates.h` contains **public test certificates** (Pelion). Never use them in production.
 
-## Modifications nécessaires dans Zephyr
+## Required Zephyr changes
 
-Pour la radio Wi-SUN sur TI CC13xx, Zephyr doit être modifié. Ces corrections ne sont pas encore dans Zephyr (contributions prévues) :
+The Wi-SUN radio on TI CC13xx needs changes in Zephyr. They are not upstream yet (contributions planned). They are available as patches in [zephyr-nanostack-sample](https://github.com/Karilla/zephyr-nanostack-sample/tree/main/patches/zephyr):
 
-| Fichier | Modification | Sans elle |
+| File | Change | Without it |
 |---|---|---|
-| `boards/ti/common/board_antenna.c` | Ne plus reconfigurer en GPIO la ligne du commutateur d'antenne SKY13317 après l'avoir confiée au cœur radio | Aucun chemin vers l'antenne : rien n'est reçu |
-| `drivers/ieee802154/ieee802154_cc13xx_cc26xx_subg.c/.h` | Trames SUN FSK jusqu'à 2047 octets (longueur des entrées RX sur 2 octets, PHR avec longueur sur 11 bits, buffers) | Le join bloque à l'authentification (EAPOL et EAP-TLS dépassent 127 octets) |
-| même pilote, `drv_rx_done()` | Rendre l'entrée de réception au cœur radio quand l'allocation du paquet échoue | La radio finit par ne plus rien recevoir |
-| `subsys/net/l2/ieee802154/ieee802154.c` | Rejeter (`NET_DROP`) les paquets fragmentés au lieu d'asserter | Arrêt sur assertion, seulement avec `CONFIG_ASSERT=y` |
+| `boards/ti/common/board_antenna.c` | Stop reconfiguring the SKY13317 antenna switch line as a GPIO after handing it over to the RF core | No path to the antenna: nothing is received |
+| `drivers/ieee802154/ieee802154_cc13xx_cc26xx_subg.c/.h` | SUN FSK frames up to 2047 bytes (2-byte RX entry length, 11-bit PHR length, buffers) | The join stops at the authentication (EAPOL and EAP-TLS frames exceed 127 bytes) |
+| same driver, `drv_rx_done()` | Give the RX entry back to the RF core when the packet allocation fails | The radio eventually stops receiving |
+| `subsys/net/l2/ieee802154/ieee802154.c` | Drop (`NET_DROP`) fragmented packets instead of asserting | Assertion failure, with `CONFIG_ASSERT=y` only |
 
-## Pont radio : fonctionnement
+## How the radio bridge works
 
-- **Réception** : un thread lit les trames brutes sur un socket `AF_PACKET` lié à l'interface 802.15.4 et les passe à la Nanostack (`phy_rx_cb`).
-- **Émission** : la Nanostack gère elle-même le CSMA-CA et les Enhanced-ACK Wi-SUN. Un thread :
-  1. attend l'instant d'émission demandé (`PHY_EXTENSION_SET_CSMA_PARAMETERS`) ;
-  2. effectue un CCA si besoin ;
-  3. appelle directement `radio_api->tx()`, sans passer par la L2 de Zephyr, qui ajouterait ses propres retransmissions et son attente d'ACK.
-- **Commandes radio différées** : la Nanostack démarre la radio et change de canal depuis ses sections critiques, alors que le pilote Zephyr bloque. Le pont note la demande, et le thread d'émission l'applique hors section critique.
-- **Taille des trames** : MTU de 2047 octets (PHY SUN FSK).
+- **Reception**: a thread reads raw frames from an `AF_PACKET` socket bound to the 802.15.4 interface and passes them to the Nanostack (`phy_rx_cb`).
+- **Transmission**: the Nanostack runs CSMA-CA and the Wi-SUN Enhanced-ACKs itself. A thread:
+  1. waits until the requested transmission time (`PHY_EXTENSION_SET_CSMA_PARAMETERS`);
+  2. runs a CCA if needed;
+  3. calls `radio_api->tx()` directly, bypassing the Zephyr L2, which would add its own retransmissions and ACK wait.
+- **Deferred radio commands**: the Nanostack starts the radio and changes the channel from its critical sections, while the Zephyr driver blocks. The bridge records the request and the TX thread applies it outside the critical section.
+- **Frame size**: 2047-byte MTU (SUN FSK PHY).
 
-## Logs et erreurs
+## Logging and errors
 
-Le port utilise le [système de logs de Zephyr](https://docs.zephyrproject.org/latest/services/logging/index.html) : horodatage, niveaux, filtrage à la compilation, et sortie sur n'importe quel backend (UART, RTT…).
+The port uses the [Zephyr logging subsystem](https://docs.zephyrproject.org/latest/services/logging/index.html): timestamps, levels, compile-time filtering, and output on any backend (UART, RTT…).
 
-| Module de log | Contenu |
+| Log module | Content |
 |---|---|
-| `nanostack` | Traces internes de la pile (`tr_error`, `tr_warn`, `tr_info`, `tr_debug`), une fois `nanostack_trace_init()` appelée |
-| `nanostack_bridge_radio` | Pont radio : erreurs du pilote, et en debug une ligne par trame émise ou reçue |
-| `nanostack_bridge_eth` | Pont Ethernet |
+| `nanostack` | Internal stack traces (`tr_error`, `tr_warn`, `tr_info`, `tr_debug`), once `nanostack_trace_init()` is called |
+| `nanostack_bridge_radio` | Radio bridge: driver errors, and one line per TX/RX frame at debug level |
+| `nanostack_bridge_eth` | Ethernet bridge |
 
-- **Niveau** : `CONFIG_NANOSTACK_LOG_LEVEL_{OFF,ERR,WRN,INF,DBG}`, par défaut celui de `CONFIG_LOG_DEFAULT_LEVEL` (INF). Il règle aussi le niveau des traces de la Nanostack : les traces plus basses ne sont même pas formatées.
-- **Dump des trames radio** : `CONFIG_NANOSTACK_BRIDGE_RADIO_FRAME_DUMP=y` avec le niveau DBG affiche l'en-tête décodé et le contenu hexadécimal de chaque trame. C'est très verbeux : augmenter `CONFIG_LOG_BUFFER_SIZE`.
-- **Mode différé obligatoire** pour la radio (`CONFIG_LOG_MODE_DEFERRED=y`) : l'affichage se fait dans un thread de basse priorité, et un log ne retarde donc pas les ACK.
-- **Codes de retour** : `setup_nanostack_bridge()` et `setup_nanostack_bridge_radio()` renvoient l'identifiant de l'interface (≥ 0), ou un code errno négatif (`-ENODEV`, `-EIO`…). La cause est déjà dans les logs.
+- **Level**: `CONFIG_NANOSTACK_LOG_LEVEL_{OFF,ERR,WRN,INF,DBG}`, `CONFIG_LOG_DEFAULT_LEVEL` (INF) by default. It also sets the level of the Nanostack traces: lower traces are not even formatted.
+- **Radio frame dump**: `CONFIG_NANOSTACK_BRIDGE_RADIO_FRAME_DUMP=y` with the DBG level logs the decoded header and a hex dump of every frame. Very verbose: increase `CONFIG_LOG_BUFFER_SIZE`.
+- **Deferred mode is required** for the radio (`CONFIG_LOG_MODE_DEFERRED=y`): messages are printed by a low-priority thread, so logging does not delay the ACKs.
+- **Return codes**: `setup_nanostack_bridge()` and `setup_nanostack_bridge_radio()` return the interface id (≥ 0) or a negative errno code (`-ENODEV`, `-EIO`…). The cause is already logged.
 
-Pour l'application, dans `main()`, avant `ns_dyn_mem_init()` :
+In the application, in `main()`, before `ns_dyn_mem_init()`:
 
 ```c
 #include "zephyr_port.h"
@@ -234,19 +239,19 @@ Pour l'application, dans `main()`, avant `ns_dyn_mem_init()` :
 nanostack_trace_init();
 ```
 
-## Limitations connues
+## Known limitations
 
-- **Fréquence** : le pilote Zephyr des TI CC13xx ne calcule que la fréquence du canal 0. Les applications restreignent donc Wi-SUN à ce canal : **pas de saut de fréquence (FHSS), le réseau n'est pas conforme à Wi-SUN FAN**.
-- **LP-CC1352P7-4** : le port sub-GHz de cette carte est adapté pour **433 MHz**, pas pour 868 MHz. La validation a été faite avec une modification locale du pilote qui place le canal 0 à 433,92 MHz. Ce n'est pas une configuration Wi-SUN. Pour 868 MHz, il faut une LP-CC1352P7-1.
-- **Débit** : le pilote TI émet en 2-GFSK à 200 kbit/s, alors que la Nanostack est configurée en mode 1a (50 kbit/s). Ça ne gêne pas la communication entre cartes identiques, mais les calculs de temps de la pile sont approximatifs. Le FCS fait 2 octets au lieu des 4 prévus par Wi-SUN.
-- **RSSI fixe** : le socket `AF_PACKET` ne transporte pas le RSSI mesuré. Le pont annonce toujours -50 dBm, donc la sélection du parent voit toujours un lien parfait.
-- **Taille du réseau** : la table des voisins MAC a 16 entrées, dont 10 réservées par Wi-SUN aux voisins temporaires. Un routeur accepte donc au plus **6 enfants**.
-- **Persistance** : aucun système de fichiers n'est utilisé. Les fonctions fichier sont des stubs, donc rien n'est conservé après un redémarrage.
-- **Sockets BSD** : l'intégration via le *socket offloading* de Zephyr n'est pas réalisée. Les applications utilisent l'API socket de la Nanostack.
+- **Frequency**: the Zephyr TI CC13xx driver only computes the frequency of channel 0. The applications therefore restrict Wi-SUN to that channel: **no frequency hopping (FHSS), the network is not Wi-SUN FAN compliant**.
+- **LP-CC1352P7-4**: the sub-GHz port of this board is matched for **433 MHz**, not 868 MHz. Validation was done with a driver change that puts channel 0 at 433.92 MHz, which is not a Wi-SUN configuration. For 868 MHz, use an LP-CC1352P7-1.
+- **Data rate**: the TI driver transmits 2-GFSK at 200 kbit/s, while the Nanostack is configured for mode 1a (50 kbit/s). This does not prevent identical boards from communicating, but the stack timing computations are approximate. The FCS is 2 bytes instead of the 4 bytes Wi-SUN expects.
+- **Fixed RSSI**: the `AF_PACKET` socket does not carry the measured RSSI. The bridge always reports -50 dBm, so the parent selection always sees a perfect link.
+- **Network size**: the MAC neighbor table has 16 entries, 10 of which Wi-SUN reserves for temporary neighbors. A router therefore accepts at most **6 children**.
+- **Persistence**: no file system is used. The file functions are stubs, so nothing is kept across reboots.
+- **BSD sockets**: integration through Zephyr *socket offloading* is not done. Applications use the Nanostack socket API.
 
-## Contribuer
+## Contributing
 
-Le code du port (`zephyr_port/`) suit le style de Zephyr. Avant de commiter :
+The port code (`zephyr_port/`) follows the Zephyr coding style. Before committing:
 
 ```sh
 clang-format -i zephyr_port/source/*.c \
@@ -254,8 +259,8 @@ clang-format -i zephyr_port/source/*.c \
     zephyr_port/mbedtls/*
 ```
 
-Ne pas reformater le code tiers : les sources de `src/` et les certificats `wisun_certificates.h`.
+Do not reformat the third-party code: the `src/` sources and `wisun_certificates.h`.
 
-## Licence
+## License
 
-Code du port : MIT, voir `LICENSE`. Les sources de la Nanostack dans `src/` gardent leurs licences d'origine (Apache-2.0 / BSD-3-Clause).
+Port code: MIT, see `LICENSE`. The Nanostack sources in `src/` keep their original licenses (Apache-2.0 / BSD-3-Clause).
