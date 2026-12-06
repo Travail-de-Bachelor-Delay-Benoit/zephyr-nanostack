@@ -1350,7 +1350,6 @@ no_forward:
 
 buffer_t *ipv6_forwarding_up(buffer_t *buf)
 {
-    tr_info("ipv6_forwarding_up is called\n");
     uint8_t *ptr = buffer_data_pointer(buf);
     uint16_t len = buffer_data_length(buf);
     uint8_t *nh_ptr;
@@ -1532,7 +1531,6 @@ buffer_t *ipv6_forwarding_up(buffer_t *buf)
         }
     }
 #endif
-    tr_info("A qui est le paquet ?\n");
     bool for_us = intercept || ipv6_packet_is_for_us(buf);
 
     if (addr_is_ipv6_multicast(buf->dst_sa.address))
@@ -1544,7 +1542,6 @@ buffer_t *ipv6_forwarding_up(buffer_t *buf)
         buf = ipv6_consider_forwarding_multicast_packet(buf, cur, for_us);
         if (!buf)
         {
-            tr_info("au revoir\n");
             return NULL;
         }
     }
@@ -1552,7 +1549,6 @@ buffer_t *ipv6_forwarding_up(buffer_t *buf)
     { /* unicast */
         if (!for_us)
         {
-            tr_info("En fait le paquest est pas pour nous !\n");
             if (cur->if_common_forwarding_out_cb)
             {
                 cur->if_common_forwarding_out_cb(cur, buf);
@@ -1560,7 +1556,6 @@ buffer_t *ipv6_forwarding_up(buffer_t *buf)
             return ipv6_consider_forwarding_unicast_packet(buf, cur, &ll_src);
         }
     }
-    tr_info("En fait le paquest est pour nous !\n");
     /* Its destination is us (or we're intercepting) - start munching headers */
     /* Guess this should ultimately be the "CIPV6" up layer */
     for (;;)
@@ -1619,7 +1614,6 @@ buffer_t *ipv6_forwarding_up(buffer_t *buf)
             goto upper_layer;
 #endif
         case IPV6_NH_ICMPV6:
-            tr_info("IPV6_NH_ICMPV6\n");
             buf->info = (buffer_info_t)(B_DIR_UP | B_TO_ICMP | B_FROM_IPV6_FWD);
             goto upper_layer;
 #if defined HAVE_RPL || defined HAVE_MPL

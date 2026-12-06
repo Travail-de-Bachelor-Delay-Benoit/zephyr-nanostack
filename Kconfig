@@ -1,7 +1,6 @@
 menuconfig NANOSTACK
     bool "Activer Mon Module Personnalisé"
-    select MBEDTLS             
-    select MBEDTLS_ENTROPY_C   
+    imply ENTROPY_GENERATOR
     default n
     help
       Activez cette option pour inclure le code de mon module personnalisé.

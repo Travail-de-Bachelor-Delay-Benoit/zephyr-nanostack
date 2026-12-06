@@ -57,7 +57,6 @@ static buffer_t *icmpv6_echo_request_handler(struct buffer *buf);
 /* Packet may be ill-formed, because we are considering an ICMPv6 error response. */
 static bool is_icmpv6_msg(buffer_t *buf)
 {
-    tr_info("On m'appelle ?\n");
     const uint8_t *ptr = buffer_data_pointer(buf);
     uint16_t len = buffer_data_length(buf);
 
@@ -498,11 +497,9 @@ static buffer_t *icmpv6_ns_handler(buffer_t *buf)
     const uint8_t *aro;
     uint8_t *dptr = buffer_data_pointer(buf);
     aro_t aro_out = {.present = false};
-    tr_info("Bonjour le voisinage !\n");
     cur = buf->interface;
     if (buf->options.code != 0 || buf->options.hop_limit != 255)
     {
-        tr_info("Quoi que ce paquet ?");
         goto drop;
     }
 

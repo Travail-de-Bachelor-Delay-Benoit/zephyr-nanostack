@@ -103,11 +103,9 @@ static void ethernet_data_conf_cb(const eth_mac_api_t *api, const eth_data_conf_
 
 static void ethernet_data_ind_cb(const eth_mac_api_t *api, const eth_data_ind_t *data)
 {
-    tr_info("Bonjour bienvenue dans la nanostack\n");
     protocol_interface_info_entry_t *cur = protocol_stack_interface_info_get_by_id(api->parent_id);
     if (!cur || !cur->if_stack_buffer_handler || !data)
     {
-        tr_info("Bon bah au revoir\n");
         return;
     }
 
@@ -989,10 +987,8 @@ void ipv6_nd_ra_advert(protocol_interface_info_entry_t *cur, const uint8_t *dest
     }
 }
 #endif
-// Marqueur bonbon
 static void ipv6_stack(buffer_t *b)
 {
-    tr_info("ipv6_stack called\n");
     /* Protocol Buffer Handle */
     int8_t status;
     nwk_interface_id nwk_id = IF_IPV6;
@@ -1010,7 +1006,6 @@ static void ipv6_stack(buffer_t *b)
             switch (b->info & B_TO_MASK)
             {
             case B_TO_ICMP:
-                tr_info("icmp !");
                 /* Build ICMP Header */
                 b = icmpv6_down(b);
                 break;
@@ -1111,11 +1106,9 @@ static void ipv6_stack(buffer_t *b)
             // Check If Stack forward packet to different interface
             if (b->interface->nwk_id != nwk_id)
             {
-                tr_info("Bah le paquet repart quelque part mais je ne sais pas ou !\n");
                 protocol_push(b);
                 b = 0;
             }
-            tr_info("bah %d?", b->info);
         }
     }
 }

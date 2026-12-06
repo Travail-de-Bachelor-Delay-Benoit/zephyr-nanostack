@@ -1,5 +1,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/irq.h>
+#include <zephyr/init.h>
 #include <zephyr/sys/time_units.h>
 #include <sys/types.h>
 #include "zephyr_port.h"
@@ -75,6 +76,16 @@ void eventOS_scheduler_signal(void)
 {
     k_sem_give(&ns_event_sem);
 }
+
+// Amorce le PRNG de sys_rand*_get() au demarrage. Avec Xoshiro, le premier
+// appel lit le TRNG (bloquant) : il ne doit pas avoir lieu dans une section
+// critique de la Nanostack (randLIB appele sous platform_enter_critical()).
+static int nanostack_rng_prime(void)
+{
+    (void)sys_rand32_get();
+    return 0;
+}
+SYS_INIT(nanostack_rng_prime, APPLICATION, 0);
 
 // --- 4. Stubs obligatoires pour le linker ---
 void randLIB_add_seed(uint64_t seed) { (void)seed; }

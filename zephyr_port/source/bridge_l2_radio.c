@@ -42,18 +42,26 @@
 
 #define TRACE_GROUP "bridge-radio"
 
-#define TRACE_GROUP "bridge-radio"
+// Une ligne par trame TX/RX (horodatee) + evenements rares (refus, remplacement)
+#define BRIDGE_RADIO_DEBUG
+// En plus : type de trame, dump hexa et requetes TX. Volumineux : peut saturer
+// le buffer des logs differes (CONFIG_LOG_BUFFER_SIZE).
+// #define BRIDGE_RADIO_VERBOSE
 
-#ifdef CONFIG_BRIDGE_WISUN
+// PSDU max de la PHY SUN FSK (PHR a longueur sur 11 bits), FCS compris : la
+// Nanostack limite le MPDU a phy_MTU - 2. Wi-SUN en a besoin (EAPOL, EAP-TLS
+// depassent 127 octets) ; le pilote CC13xx sub-GHz a ete etendu en consequence
+// (CC13XX_CC26XX_SUBG_MAX_PSDU).
 #define RADIO_MTU_SIZE 2047
-#else
-#define RADIO_MTU_SIZE 127
-#endif
+
+// Les net_buf du pool reseau font CONFIG_NET_BUF_DATA_SIZE (128) octets et le
+// pilote n'emet que le premier fragment : un pool dedie garantit une trame
+// contigue.
+NET_BUF_POOL_DEFINE(bridge_tx_pool, 1, RADIO_MTU_SIZE, 0, NULL);
 
 static phy_device_driver_s radio_driver;
 static int8_t radio_phy_id = -1;
 static struct net_if *radio_iface = NULL;
-static int radio_bridge_sock_tx = -1;
 static int radio_bridge_sock_rx = -1;
 static uint8_t radio_mac_addr[8];
 
@@ -61,16 +69,95 @@ static const struct device *radio_dev = NULL;
 static struct ieee802154_radio_api *radio_api = NULL;
 
 static uint32_t last_rx_timestamp = 0;
-static uint32_t last_tx_timestamp = 0;
+
+// Etat de l'emission (voir la section TX)
+static uint8_t pending_tx_buf[RADIO_MTU_SIZE];
+static uint16_t pending_tx_len;
+static uint8_t pending_tx_handle;
+static volatile bool tx_pending = false; // trame en attente d'emission
+static volatile bool tx_on_air = false;  // emission physique en cours
+static volatile uint32_t tx_backoff_time = 0;
+static volatile bool tx_cca_enabled = true;
+// Incremente a chaque radio_tx() : permet de detecter qu'une nouvelle trame a
+// ete deposee pendant un rappel de la Nanostack (ex. CCA_PREPARE refuse puis
+// mcps_pd_data_rebuild() qui reappelle radio_tx() dans le meme appel)
+static volatile uint32_t tx_req_seq;
+
+// ------------------------------------------
+// Commandes radio differees
+// ------------------------------------------
+// La Nanostack appelle state_control() et extension(SET_CHANNEL) depuis ses
+// sections critiques (platform_enter_critical() = irq_lock(), ex.
+// mac_mlme_mac_radio_enable()). Les fonctions du pilote Zephyr bloquent
+// (k_sem_take, RF_runCmd) : appelees ici, elles provoquaient un changement de
+// contexte interruptions masquees (assert "Context switching while holding
+// lock", et sans assert une corruption du noyau). On se contente donc de noter
+// la demande ; le thread TX l'applique hors section critique.
+#define RADIO_CTRL_NONE 0
+#define RADIO_CTRL_START 1
+#define RADIO_CTRL_STOP 2
+static volatile uint8_t radio_ctrl_req = RADIO_CTRL_NONE;
+static volatile bool radio_chan_req;
+static volatile uint8_t radio_chan_val;
+static uint8_t radio_chan_cur = 0xff; // canal applique (thread TX uniquement)
+
+extern struct k_sem radio_tx_sem;
+
+static void radio_ctrl_request(uint8_t ctrl, bool set_chan, uint8_t channel) {
+  unsigned int key = irq_lock();
+  if (set_chan) {
+    radio_chan_val = channel;
+    radio_chan_req = true;
+  }
+  if (ctrl != RADIO_CTRL_NONE) {
+    radio_ctrl_req = ctrl;
+  }
+  irq_unlock(key);
+  k_sem_give(&radio_tx_sem); // reveille le thread TX (ne bloque jamais)
+}
+
+// Appelee uniquement depuis le thread TX, hors verrou et hors section critique
+static void radio_apply_ctrl(void) {
+  if (!radio_api) {
+    return;
+  }
+  unsigned int key = irq_lock();
+  bool set_chan = radio_chan_req;
+  uint8_t channel = radio_chan_val;
+  uint8_t ctrl = radio_ctrl_req;
+  radio_chan_req = false;
+  radio_ctrl_req = RADIO_CTRL_NONE;
+  irq_unlock(key);
+
+  if (set_chan && channel != radio_chan_cur && radio_api->set_channel) {
+    int ret = radio_api->set_channel(radio_dev, channel);
+    if (ret != 0) {
+      printk("[Radio Bridge] set_channel(%u) a echoue: %d\n", channel, ret);
+    } else {
+      radio_chan_cur = channel;
+    }
+  }
+  if (ctrl == RADIO_CTRL_START) {
+    int ret = radio_api->start(radio_dev);
+    if (ret != 0 && ret != -EALREADY) {
+      printk("[Radio Bridge] start a echoue: %d\n", ret);
+    }
+  } else if (ctrl == RADIO_CTRL_STOP) {
+    int ret = radio_api->stop(radio_dev);
+    if (ret != 0 && ret != -EALREADY) {
+      printk("[Radio Bridge] stop a echoue: %d\n", ret);
+    }
+  }
+}
 
 // Configurations des canaux
 #ifdef CONFIG_BRIDGE_WISUN
-// Regulaory Domain 0x3 operating class 2, operating mode = 3
-// Configuration Sub-GHz pour Wi-SUN (Exemple en Europe 868 MHz)
+// Regulaory Domain 0x3 operating class 2, operating mode = 1a
+// Configuration Sub-GHz pour Wi-SUN (Europe 868 MHz, 50kbps)
 static const phy_rf_channel_configuration_s radio_channel_config = {
     .channel_0_center_frequency = 863100000ULL,
     .channel_spacing = 200000,
-    .datarate = 150000,
+    .datarate = 50000,
     .number_of_channels = 35,
     .modulation = M_2FSK,
     .modulation_index = MODULATION_INDEX_0_5,
@@ -264,20 +351,27 @@ static int8_t radio_state_control(phy_interface_state_e state,
     }
   }
 
-  if (state == PHY_INTERFACE_UP) {
-    if (radio_api->set_channel) {
-      radio_api->set_channel(radio_dev, rf_channel);
-    }
-    if (radio_api->start) {
-      return radio_api->start(
-          radio_dev); // Retourne le code d'erreur de la radio
-    }
-  } else if (state == PHY_INTERFACE_DOWN) {
-    if (radio_api->stop) {
-      return radio_api->stop(radio_dev);
-    }
+  // Appele depuis une section critique de la Nanostack : ne jamais bloquer,
+  // la demande est appliquee par le thread TX (voir radio_apply_ctrl()).
+  // La radio a deja pu etre demarree par setup_nanostack_bridge_radio().
+  switch (state) {
+  case PHY_INTERFACE_UP:
+  case PHY_INTERFACE_SNIFFER_STATE:
+    radio_ctrl_request(RADIO_CTRL_START, true, rf_channel);
+    return 0;
+
+  case PHY_INTERFACE_DOWN:
+    radio_ctrl_request(RADIO_CTRL_STOP, false, 0);
+    return 0;
+
+  case PHY_INTERFACE_RX_ENERGY_STATE:
+    radio_ctrl_request(RADIO_CTRL_NONE, true, rf_channel);
+    return 0;
+
+  case PHY_INTERFACE_RESET:
+  default:
+    return 0;
   }
-  return -1;
 }
 
 static int8_t radio_extension(phy_extension_type_e extension_type,
@@ -299,21 +393,41 @@ static int8_t radio_extension(phy_extension_type_e extension_type,
     return 0;
 
   case PHY_EXTENSION_SET_CHANNEL:
+    // Differe : voir radio_apply_ctrl() (appel possible en section critique)
     if (data_ptr && radio_api && radio_api->set_channel) {
-      uint8_t channel = *data_ptr;
-      int ret = radio_api->set_channel(radio_dev, channel);
-      if (ret != 0) {
-        printk("radio_extension: set_channel(%u) failed: %d\n", channel, ret);
-        return -1;
-      }
+      radio_ctrl_request(RADIO_CTRL_NONE, true, *data_ptr);
       return 0;
     }
     return -1;
 
+  case PHY_EXTENSION_SET_CSMA_PARAMETERS:
+    if (data_ptr) {
+      phy_csma_params_t *csma_params = (phy_csma_params_t *)data_ptr;
+      if (csma_params->backoff_time == 0) {
+        // backoff_time = 0 : annuler l'emission en attente
+#ifdef BRIDGE_RADIO_DEBUG
+        if (tx_pending) {
+          printk("[TX Radio Bridge] emission annulee par la Nanostack\n");
+        }
+#endif
+        tx_backoff_time = 0;
+        tx_pending = false;
+      } else {
+        tx_backoff_time = csma_params->backoff_time;
+        tx_cca_enabled = csma_params->cca_enabled;
+      }
+    }
+    return 0;
+
   case PHY_EXTENSION_GET_TIMESTAMP:
-  case PHY_EXTENSION_READ_RX_TIME:
     if (data_ptr) {
       *(uint32_t *)data_ptr = k_ticks_to_us_near32(k_uptime_ticks());
+    }
+    return 0;
+
+  case PHY_EXTENSION_READ_RX_TIME:
+    if (data_ptr) {
+      *(uint32_t *)data_ptr = last_rx_timestamp;
     }
     return 0;
 
@@ -330,97 +444,184 @@ static int8_t radio_extension(phy_extension_type_e extension_type,
   return 0;
 }
 
+#ifdef BRIDGE_RADIO_VERBOSE
+// Un seul printk par dump : avec les logs differes, chaque printk occupe une
+// entree du buffer (l'ancienne version en faisait un par octet).
 static void print_hex(const char *prefix, const uint8_t *data, uint16_t len) {
-  printk("%s [%d octets]: ", prefix, len);
-  for (uint16_t i = 0; i < len; i++) {
-    printk("%02x ", data[i]);
+  static const char hex[] = "0123456789abcdef";
+  char line[3 * 48 + 1];
+  uint16_t n = len > 48 ? 48 : len;
+  for (uint16_t i = 0; i < n; i++) {
+    line[3 * i] = hex[data[i] >> 4];
+    line[3 * i + 1] = hex[data[i] & 0xf];
+    line[3 * i + 2] = ' ';
   }
-  printk("\n");
+  line[3 * n] = '\0';
+  printk("%s [%u octets]: %s\n", prefix, len, line);
+}
+#endif
+
+// ==========================================
+// EMISSION (TX)
+// ==========================================
+// La Nanostack pilote elle-meme le CSMA-CA et l'attente des ACK (Enhanced-ACK
+// Wi-SUN) : elle fournit l'instant d'emission via
+// PHY_EXTENSION_SET_CSMA_PARAMETERS et attend PHY_LINK_TX_SUCCESS des que la
+// trame est partie. On appelle donc directement radio_api->tx() depuis un
+// thread dedie, sans passer par la couche L2 de Zephyr qui ajouterait sa
+// propre attente d'ACK (3 octets uniquement) et ses retransmissions.
+
+K_SEM_DEFINE(radio_tx_sem, 0, 1);
+
+static uint32_t radio_timestamp_us(void) {
+  return k_ticks_to_us_near32(k_uptime_ticks());
 }
 
-static struct k_timer tx_done_timer;
-static struct k_work tx_done_work;
-static struct k_work tx_prepare_work;
-static uint8_t pending_tx_buf[2048];
-static uint16_t pending_tx_len;
-static uint8_t pending_tx_handle;
-static bool is_sending = false;
-
-static void tx_done_work_handler(struct k_work *work) {
-  (void)work;
-  nanostack_lock();
-  is_sending = false;
+static void radio_tx_done(uint8_t handle, phy_link_tx_status_e status) {
   if (radio_driver.phy_tx_done_cb) {
-    radio_driver.phy_tx_done_cb(radio_phy_id, pending_tx_handle,
-                                PHY_LINK_TX_SUCCESS, 0, 0);
+    radio_driver.phy_tx_done_cb(radio_phy_id, handle, status, 1, 0);
   }
-  nanostack_unlock();
 }
 
-static void tx_done_timer_expiry(struct k_timer *timer) {
-  (void)timer;
-  k_work_submit(&tx_done_work);
+static int radio_tx_raw(const uint8_t *data, uint16_t len) {
+  struct net_pkt *pkt = net_pkt_alloc(K_MSEC(10));
+  if (!pkt) {
+    return -ENOMEM;
+  }
+  struct net_buf *buf = net_buf_alloc(&bridge_tx_pool, K_MSEC(10));
+  if (!buf) {
+    net_pkt_unref(pkt);
+    return -ENOMEM;
+  }
+  net_buf_add_mem(buf, data, len);
+  int ret = radio_api->tx(radio_dev, IEEE802154_TX_MODE_DIRECT, pkt, buf);
+  net_buf_unref(buf);
+  net_pkt_unref(pkt);
+  return ret;
 }
 
-static void tx_prepare_work_handler(struct k_work *work) {
-  (void)work;
-  nanostack_lock();
-  if (!is_sending) {
-    nanostack_unlock();
-    return;
-  }
+static void radio_tx_thread(void *p1, void *p2, void *p3) {
+  (void)p1;
+  (void)p2;
+  (void)p3;
+  static uint8_t tx_buf[RADIO_MTU_SIZE];
 
-  int8_t status = PHY_TX_ALLOWED;
-  if (radio_driver.phy_tx_done_cb) {
-    status = radio_driver.phy_tx_done_cb(radio_phy_id, pending_tx_handle,
-                                         PHY_LINK_CCA_PREPARE, 0, 0);
-  }
+  while (1) {
+    k_sem_take(&radio_tx_sem, K_FOREVER);
 
-  if (status == PHY_TX_ALLOWED) {
-    struct sockaddr_ll dst = {0};
-    dst.sll_family = AF_PACKET;
-    dst.sll_protocol = htons(ETH_P_ALL);
-    dst.sll_ifindex = net_if_get_by_iface(radio_iface);
+    // Commandes radio differees (start/stop/canal), hors section critique
+    radio_apply_ctrl();
 
-    int ret = zsock_sendto(radio_bridge_sock_tx, pending_tx_buf, pending_tx_len, 0,
-                           (struct sockaddr *)&dst, sizeof(dst));
-
-    if (ret < 0) {
-      is_sending = false;
-      printk("TX Radio Bridge: Erreur (errno %d)\n", errno);
-      if (radio_driver.phy_tx_done_cb) {
-        radio_driver.phy_tx_done_cb(radio_phy_id, pending_tx_handle,
-                                    PHY_LINK_TX_FAIL, 0, 0);
+    // Attendre l'instant d'emission demande par le CSMA-CA de la Nanostack
+    while (tx_pending) {
+      int32_t wait_us = (int32_t)(tx_backoff_time - radio_timestamp_us());
+      if (!tx_backoff_time || wait_us <= 0) {
+        break;
       }
-    } else {
-      printk("[TX Radio Bridge] Sent packet of %d bytes\n", pending_tx_len);
-      last_tx_timestamp = k_ticks_to_us_near32(k_uptime_ticks());
-
-      uint32_t bitrate = radio_channel_config.datarate;
-      if (bitrate == 0) {
-        bitrate = 50000;
+      if (wait_us > 100000) {
+        wait_us = 100000;
       }
-      uint32_t tx_time_ms = (pending_tx_len * 8 * 1000) / bitrate;
-      tx_time_ms += 15; // Marge pour préambule, SFD, CSMA-CA et ACK
-
-      k_timer_start(&tx_done_timer, K_MSEC(tx_time_ms), K_NO_WAIT);
+      k_sleep(K_USEC(wait_us));
+      radio_apply_ctrl();
     }
-  } else if (status == PHY_RESTART_CSMA) {
-    printk("TX Radio Bridge: Restart CSMA requested\n");
-    k_work_submit(&tx_prepare_work);
-  } else {
-    printk("TX Radio Bridge: Transmission not allowed by stack (status = %d)\n",
-           status);
-    is_sending = false;
-  }
 
-  nanostack_unlock();
+    nanostack_lock();
+    if (!tx_pending) { // annulee entre-temps (backoff_time = 0)
+      nanostack_unlock();
+      continue;
+    }
+
+    uint8_t handle = pending_tx_handle;
+    uint32_t seq = tx_req_seq;
+    int8_t status = PHY_TX_ALLOWED;
+    if (radio_driver.phy_tx_done_cb) {
+      status = radio_driver.phy_tx_done_cb(radio_phy_id, handle,
+                                           PHY_LINK_CCA_PREPARE, 0, 0);
+    }
+
+    if (tx_req_seq != seq) {
+      // La Nanostack a depose une nouvelle trame pendant le rappel : elle
+      // remplace celle-ci (radio_tx() a deja signale le semaphore). Ne surtout
+      // pas effacer tx_pending, sinon la MAC attend une fin d'emission qui ne
+      // viendra jamais et plus rien n'est emis.
+      nanostack_unlock();
+#ifdef BRIDGE_RADIO_DEBUG
+      printk("[TX Radio Bridge] trame remplacee pendant CCA_PREPARE "
+             "(status %d, handle %u)\n", status, handle);
+#endif
+      continue;
+    }
+
+    if (status == PHY_RESTART_CSMA) {
+      // Nouveau backoff_time fourni via SET_CSMA_PARAMETERS
+      nanostack_unlock();
+      k_sem_give(&radio_tx_sem);
+      continue;
+    }
+    if (status != PHY_TX_ALLOWED) {
+      tx_pending = false;
+      nanostack_unlock();
+#ifdef BRIDGE_RADIO_DEBUG
+      printk("[TX Radio Bridge] CCA_PREPARE refuse (status %d, handle %u)\n",
+             status, handle);
+#endif
+      continue;
+    }
+
+    bool cca_enabled = tx_cca_enabled;
+    uint16_t len = pending_tx_len;
+    memcpy(tx_buf, pending_tx_buf, len);
+    tx_pending = false;
+    tx_on_air = true;
+    nanostack_unlock();
+
+    int ret = 0;
+    if (cca_enabled && radio_api->cca) {
+      ret = radio_api->cca(radio_dev);
+    }
+    if (ret == 0) {
+      ret = radio_tx_raw(tx_buf, len);
+    } else {
+      ret = -EBUSY;
+    }
+
+    nanostack_lock();
+    tx_on_air = false;
+    if (ret == 0) {
+      radio_tx_done(handle, PHY_LINK_TX_SUCCESS);
+    } else if (ret == -EBUSY) {
+      radio_tx_done(handle, PHY_LINK_CCA_FAIL);
+    } else {
+      printk("[TX Radio Bridge] Erreur radio tx: %d\n", ret);
+      radio_tx_done(handle, PHY_LINK_TX_FAIL);
+    }
+    nanostack_unlock();
+
+#ifdef BRIDGE_RADIO_DEBUG
+    // Uptime en ms : avec les logs differes, l'heure d'affichage ne reflete
+    // plus l'instant de l'evenement
+    printk("[TX Radio Bridge] %u octets, status %d @%u ms\n", len, ret,
+           k_uptime_get_32());
+#endif
+#ifdef BRIDGE_RADIO_VERBOSE
+    print_hex("  [TX Dump]", tx_buf, len);
+#endif
+  }
 }
+
+K_THREAD_DEFINE(radio_tx_tid, 2048, radio_tx_thread, NULL, NULL, NULL,
+                K_PRIO_COOP(2), 0, 0);
 
 static int8_t radio_tx(uint8_t *data_ptr, uint16_t data_len, uint8_t tx_handle,
                        data_protocol_e protocol) {
-  // 1. Protection : Eviter la ré-entrante et les buffers invalides
-  if (is_sending || data_ptr == NULL || data_len == 0) {
+  (void)protocol;
+  // Une trame deja sur l'antenne ne peut pas etre remplacee ; une trame
+  // simplement en attente de son backoff l'est (ex. Enhanced-ACK prioritaire).
+  if (tx_on_air || data_ptr == NULL || data_len == 0) {
+#ifdef BRIDGE_RADIO_DEBUG
+    printk("[TX Radio Bridge] radio_tx refuse (on_air %d, len %u)\n",
+           tx_on_air, data_len);
+#endif
     return -1;
   }
   if (data_len > sizeof(pending_tx_buf)) {
@@ -428,15 +629,23 @@ static int8_t radio_tx(uint8_t *data_ptr, uint16_t data_len, uint8_t tx_handle,
     return -1;
   }
 
-  is_sending = true;
-  pending_tx_handle = tx_handle;
   memcpy(pending_tx_buf, data_ptr, data_len);
   pending_tx_len = data_len;
-
-  k_work_submit(&tx_prepare_work);
+  pending_tx_handle = tx_handle;
+  tx_pending = true;
+  tx_req_seq++;
+#ifdef BRIDGE_RADIO_VERBOSE
+  // Pas de trace pour les ACK : un printk synchrone retarderait leur emission
+  if ((data_ptr[0] & 0x7) != 2) {
+    printk("[TX Radio Bridge] requete %u octets, handle %u, dst-mode %u\n",
+           data_len, tx_handle, (data_ptr[1] >> 2) & 0x3);
+  }
+#endif
+  k_sem_give(&radio_tx_sem);
   return 0;
 }
 
+#ifdef BRIDGE_RADIO_VERBOSE
 // Noms des types de trames IEEE 802.15.4
 static const char *mac_frame_type_str(uint8_t type) {
   switch (type) {
@@ -452,6 +661,7 @@ static const char *mac_frame_type_str(uint8_t type) {
     return "UNKNOWN";
   }
 }
+#endif /* BRIDGE_RADIO_VERBOSE */
 
 static void radio_rx_thread(void *p1, void *p2, void *p3) {
   (void)p1;
@@ -486,8 +696,14 @@ static void radio_rx_thread(void *p1, void *p2, void *p3) {
       continue;
     }
 
-    printk("[RX Radio Bridge] Received packet of %d bytes\n", len);
+    // Horodatage au plus tot : la Nanostack s'en sert pour planifier l'ACK
+    last_rx_timestamp = k_ticks_to_us_near32(k_uptime_ticks());
 
+#ifdef BRIDGE_RADIO_DEBUG
+    printk("[RX Radio Bridge] Received packet of %d bytes @%u ms\n", len,
+           last_rx_timestamp / 1000);
+#endif
+#ifdef BRIDGE_RADIO_VERBOSE
     // Log de la trame reçue avec type MAC 802.15.4
     if (len >= 2) {
       uint16_t fcf = (uint16_t)rx_buf[0] | ((uint16_t)rx_buf[1] << 8);
@@ -505,11 +721,11 @@ static void radio_rx_thread(void *p1, void *p2, void *p3) {
     } else {
       printk("[RX Radio] %d octets (trame trop courte)\n", len);
     }
-    print_hex("  [RX Dump]", rx_buf, len > 48 ? 48 : len);
+    print_hex("  [RX Dump]", rx_buf, len);
+#endif
 
     // Transmettre la trame brute directement à Nanostack
     if (radio_driver.phy_rx_cb && radio_phy_id >= 0) {
-      last_rx_timestamp = k_ticks_to_us_near32(k_uptime_ticks());
       nanostack_lock();
       radio_driver.phy_rx_cb(rx_buf, len, 255, -50, radio_phy_id);
       nanostack_unlock();
@@ -517,7 +733,8 @@ static void radio_rx_thread(void *p1, void *p2, void *p3) {
   }
 }
 
-K_THREAD_DEFINE(radio_rx_tid, 2048, radio_rx_thread, NULL, NULL, NULL, 1, 0, 0);
+K_THREAD_DEFINE(radio_rx_tid, 2048, radio_rx_thread, NULL, NULL, NULL,
+                K_PRIO_COOP(3), 0, 0);
 
 int8_t setup_nanostack_bridge_radio(void) {
   struct sockaddr_ll sll;
@@ -526,9 +743,6 @@ int8_t setup_nanostack_bridge_radio(void) {
 #ifdef CONFIG_BRIDGE_WISUN
   bridge_fhss_timer_init();
 #endif
-  k_timer_init(&tx_done_timer, tx_done_timer_expiry, NULL);
-  k_work_init(&tx_done_work, tx_done_work_handler);
-  k_work_init(&tx_prepare_work, tx_prepare_work_handler);
   printk("\n--- Initialisation du pont Radio 802.15.4 Nanostack ---\n");
 
   radio_iface = NULL;
@@ -572,8 +786,8 @@ int8_t setup_nanostack_bridge_radio(void) {
   radio_driver.link_type = PHY_LINK_15_4_2_4GHZ_TYPE;
 #endif
   radio_driver.phy_MTU = RADIO_MTU_SIZE;
-  radio_driver.phy_header_length = 2;
-  radio_driver.phy_tail_length = 1; // FCS length
+  radio_driver.phy_header_length = 0;
+  radio_driver.phy_tail_length = 2; // FCS length (2 bytes)
   radio_driver.phy_channel_pages = &radio_channel_page;
 
   radio_driver.tx = radio_tx;
@@ -581,37 +795,22 @@ int8_t setup_nanostack_bridge_radio(void) {
   radio_driver.state_control = radio_state_control;
   radio_driver.extension = radio_extension;
 
-  radio_bridge_sock_tx = zsock_socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-  if (radio_bridge_sock_tx < 0) {
-    printk(
-        "Erreur : Impossible de creer le socket AF_PACKET TX (errno %d).\n",
-        errno);
-    return -1;
-  }
-
+  // Reception via socket AF_PACKET ; l'emission appelle directement le pilote
   memset(&sll, 0, sizeof(sll));
   sll.sll_family = AF_PACKET;
   sll.sll_protocol = htons(ETH_P_ALL);
   sll.sll_ifindex = net_if_get_by_iface(radio_iface);
-
-  if (zsock_bind(radio_bridge_sock_tx, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
-    printk("Erreur : Impossible de bind le socket TX.\n");
-    zsock_close(radio_bridge_sock_tx);
-    return -1;
-  }
 
   radio_bridge_sock_rx = zsock_socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
   if (radio_bridge_sock_rx < 0) {
     printk(
         "Erreur : Impossible de creer le socket AF_PACKET RX (errno %d).\n",
         errno);
-    zsock_close(radio_bridge_sock_tx);
     return -1;
   }
 
   if (zsock_bind(radio_bridge_sock_rx, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
     printk("Erreur : Impossible de bind le socket RX.\n");
-    zsock_close(radio_bridge_sock_tx);
     zsock_close(radio_bridge_sock_rx);
     return -1;
   }
@@ -646,7 +845,6 @@ int8_t setup_nanostack_bridge_radio(void) {
   radio_phy_id = arm_net_phy_register(&radio_driver);
   if (radio_phy_id < 0) {
     printk("Erreur fatale Register Radio PHY: %d\n", radio_phy_id);
-    zsock_close(radio_bridge_sock_tx);
     zsock_close(radio_bridge_sock_rx);
     return -1;
   }
@@ -654,7 +852,11 @@ int8_t setup_nanostack_bridge_radio(void) {
   printk("PHY Radio enregistre avec succes ! ID assigne = %d\n", radio_phy_id);
 
   struct mac_description_storage_size_s storage = {
-      .device_decription_table_size = 10,
+      /* Wi-SUN reserves WS_RPL_CANDIDATE_PARENT_COUNT (3) +
+       * WS_SMALL_TEMPORARY_NEIGHBOUR_ENTRIES (7) entries for temporary
+       * neighbours: max children = size - 10. With 10 the border router
+       * refused every ARO ("Child registration not allowed 0/0"). */
+      .device_decription_table_size = 16,
       .key_description_table_size = 4,
       .key_lookup_size = 1,
       .key_usage_size = 1};
@@ -662,7 +864,6 @@ int8_t setup_nanostack_bridge_radio(void) {
   struct mac_api_s *mac_api = ns_sw_mac_create(radio_phy_id, &storage);
   if (mac_api == NULL) {
     printk("Error while creating mac api\n");
-    zsock_close(radio_bridge_sock_tx);
     zsock_close(radio_bridge_sock_rx);
     return -1;
   }
@@ -679,7 +880,6 @@ int8_t setup_nanostack_bridge_radio(void) {
   } else {
     printk(
         "=> ERREUR CRITIQUE: Impossible d'initialiser l'interface Lowpan.\n");
-    zsock_close(radio_bridge_sock_tx);
     zsock_close(radio_bridge_sock_rx);
     return -1;
   }

@@ -1,10 +1,25 @@
 if(CONFIG_NANOSTACK)
 
-  zephyr_library_named(zephyr_library_nanostack)
-  
-  zephyr_library_link_libraries(mbedTLS)
-
   set(PORT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/zephyr_port)
+
+  # Instance privee de mbedTLS 3.6 : la Nanostack n'est pas compatible avec
+  # mbedTLS 4.x fourni par Zephyr (EAP-TLS serait compile en stub).
+  set(NANOSTACK_MBEDTLS_DIR ${ZEPHYR_BASE}/../modules/crypto/mbedtls-3.6)
+  file(GLOB NANOSTACK_MBEDTLS_SOURCES ${NANOSTACK_MBEDTLS_DIR}/library/*.c)
+  zephyr_library_named(nanostack_mbedtls)
+  zephyr_library_sources(
+    ${NANOSTACK_MBEDTLS_SOURCES}
+    ${PORT_DIR}/mbedtls/nanostack_mbedtls_entropy.c
+    )
+  zephyr_library_include_directories(${NANOSTACK_MBEDTLS_DIR}/library)
+  zephyr_include_directories(
+    ${NANOSTACK_MBEDTLS_DIR}/include
+    ${PORT_DIR}/mbedtls
+    )
+  zephyr_compile_definitions(MBEDTLS_CONFIG_FILE="nanostack_mbedtls_config.h")
+
+  zephyr_library_named(zephyr_library_nanostack)
+  zephyr_library_link_libraries(nanostack_mbedtls)
 
   zephyr_library_include_directories(
     src/sal-stack-nanostack/nanostack
@@ -81,15 +96,13 @@ if(CONFIG_NANOSTACK)
     $<TARGET_PROPERTY:mbed-nanostack-libservice,INTERFACE_INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:mbed-nanostack-coap_service,INTERFACE_INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:mbed-nanostack-sal_stack-event_loop,INTERFACE_INCLUDE_DIRECTORIES>
-    ${ZEPHYR_BASE}/../modules/crypto/mbedtls-3.6/include
-    ${ZEPHYR_BASE}/../modules/mbedtls/include
-    ${ZEPHYR_BASE}/modules/mbedtls/include
     )
 
   zephyr_library_compile_definitions(
     MBED_CONF_NANOSTACK_LIBSERVICE_PRESENT=1
     MBED_CONF_MBED_TRACE_FEA_IPV6=1
     MBED_CONF_MBED_TRACE_ENABLE=1
+    MBED_TRACE_FILTER_LENGTH=64
     )
 
 endif()

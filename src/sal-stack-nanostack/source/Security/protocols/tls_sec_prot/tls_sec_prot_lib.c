@@ -117,8 +117,8 @@ static int tls_sec_prot_lib_x509_crt_server_verify(tls_security_t *sec, mbedtls_
 static void tls_sec_prot_lib_debug(void *ctx, int level, const char *file, int line, const char *string);
 #endif
 #ifdef MBEDTLS_PLATFORM_MEMORY
-// Disable for now
-//#define TLS_SEC_PROT_LIB_USE_MBEDTLS_PLATFORM_MEMORY
+// Allocations mbedTLS dans le tas Nanostack (le tas libc est trop petit)
+#define TLS_SEC_PROT_LIB_USE_MBEDTLS_PLATFORM_MEMORY
 #endif
 #ifdef TLS_SEC_PROT_LIB_USE_MBEDTLS_PLATFORM_MEMORY
 static void *tls_sec_prot_lib_mem_calloc(size_t count, size_t size);
@@ -356,6 +356,18 @@ int8_t tls_sec_prot_lib_connect(tls_security_t *sec, bool is_server, const sec_p
         tr_error("ssl setup fail");
         return -1;
     }
+
+#if (MBEDTLS_VERSION_MAJOR >= 3) && defined(MBEDTLS_X509_CRT_PARSE_C)
+    // mbedTLS >= 3.6.3 refuses, on a client with MBEDTLS_SSL_VERIFY_REQUIRED,
+    // to verify a certificate when no hostname has been set
+    // (MBEDTLS_ERR_SSL_CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME, -0x5D80).
+    // Wi-SUN certificates carry no hostname: disable the CN/SAN check
+    // explicitly, the chain is still verified against the trusted CA.
+    if (mbedtls_ssl_set_hostname(&sec->ssl, NULL) != 0) {
+        tr_error("ssl set hostname fail");
+        return -1;
+    }
+#endif
 
     // Defines MBEDTLS_SSL_CONF_RECV/SEND/RECV_TIMEOUT define global functions which should be the same for all
     // callers of mbedtls_ssl_set_bio_ctx and there should be only one ssl context. If these rules don't apply,
