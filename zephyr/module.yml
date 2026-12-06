@@ -1,4 +1,4 @@
-name: zepyhr-nanostack
+name: zephyr-nanostack
 build:
   cmake: .
   kconfig: Kconfig

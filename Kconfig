@@ -1,26 +1,57 @@
+# SPDX-License-Identifier: MIT
+
 menuconfig NANOSTACK
-    bool "Activer Mon Module Personnalisé"
-    imply ENTROPY_GENERATOR
-    default n
-    help
-      Activez cette option pour inclure le code de mon module personnalisé.
+	bool "Nanostack (Wi-SUN / 6LoWPAN) network stack"
+	imply ENTROPY_GENERATOR
+	imply LOG
+	help
+	  Build the Arm Nanostack network stack (Wi-SUN FAN, 6LoWPAN) and its
+	  Zephyr port. The Nanostack runs its own MAC layer and reaches the
+	  Zephyr drivers through one of the L2 bridges below.
 
 if NANOSTACK
 
+choice NANOSTACK_BRIDGE
+	prompt "L2 bridge between the Nanostack and Zephyr"
+	default NANOSTACK_BRIDGE_ETHERNET
+
+config NANOSTACK_BRIDGE_ETHERNET
+	bool "Ethernet bridge"
+	help
+	  Exchange Ethernet frames with the default Zephyr network interface
+	  through a raw AF_PACKET socket (bridge_l2.c).
+
 config NANOSTACK_BRIDGE_RADIO
-    bool "Utiliser le pont radio (AF_PACKET)"
-    default n
-    help
-      Utilise le pont radio L2 (bridge_l2_radio.c) au lieu du pont ethernet (bridge_l2.c).
+	bool "IEEE 802.15.4 radio bridge"
+	help
+	  Read received frames from a raw AF_PACKET socket bound to the
+	  IEEE 802.15.4 interface, and transmit by calling the radio driver
+	  directly. The Nanostack runs CSMA-CA and the acknowledgements itself
+	  (bridge_l2_radio.c).
 
-config NANOSTACK_BRIDGE_RADIO_DIRECT
-    bool "Utiliser le pont radio direct"
-    default n
-    help
-      Utilise le pont radio L2 (bridge_l2_radio_direct.c) au lieu du pont ethernet (bridge_l2.c).
+endchoice
 
-config NANOSTACK_OPTION_AVANCEE
-    bool "Activer l'option avancée"
-    default n
+config NANOSTACK_BRIDGE_RADIO_WISUN
+	bool "Configure the radio bridge for Wi-SUN (sub-GHz)"
+	default y
+	depends on NANOSTACK_BRIDGE_RADIO
+	help
+	  Declare a sub-GHz SUN FSK PHY (channel page 9, EU band, 50 kbit/s)
+	  and provide the FHSS timer that Wi-SUN needs. When disabled, the
+	  bridge declares a 2.4 GHz O-QPSK PHY (channel page 0) for plain
+	  6LoWPAN.
+
+config NANOSTACK_BRIDGE_RADIO_FRAME_DUMP
+	bool "Dump every radio frame"
+	depends on NANOSTACK_BRIDGE_RADIO && LOG
+	help
+	  Log the decoded frame control field and a hex dump of every frame
+	  sent and received by the radio bridge, at debug level (needs
+	  CONFIG_NANOSTACK_LOG_LEVEL_DBG). Very verbose: it can fill the
+	  deferred log buffer (CONFIG_LOG_BUFFER_SIZE) and drop messages.
+
+module = NANOSTACK
+module-str = Nanostack port
+source "subsys/logging/Kconfig.template.log_config"
 
 endif # NANOSTACK
